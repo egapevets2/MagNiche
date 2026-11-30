@@ -25,15 +25,15 @@ flowchart TD
     subgraph MCU ["ATmega32U4 Signal Engine"]
         FSM["Mode State Machine\n{R, G, B, Y, P}"]
         T1["Timer1 CTC State Machine\n(Pins 9, 10 @ F & Pin 2 @ 2F)"]
-        T4["Timer4 High-Speed PWM\n(Pin 6)"]
-        PE["Precision Pulse Engine\n(Pin 5)"]
+        T3["Timer3 10 kHz PWM\n(Pin 6)"]
+        PE["Precision Pulse Engine\n(Pin 5, Active-LOW)"]
     end
 
     subgraph Power ["Power & Drivers"]
-        DRV["DRV8833 Dual H-Bridge\n(IN1, IN2, nSLEEP)"]
+        DRV["DRV8833 H-Bridge Ch A\n(IN1, IN2, nSLEEP)"]
         DEMOD["Sense Coil Demodulator\n(2F Sync Clock)"]
-        RC["RC Low-Pass Filter\n(10kΩ + 1µF)"]
-        MOS["Power N-MOSFET\n(Logic Level)"]
+        RC["RC Low-Pass Filter"]
+        MOS["Inverting Gate Driver\n+ Power N-MOSFET"]
     end
 
     subgraph Apparatus ["Physics Hardware"]
@@ -45,13 +45,13 @@ flowchart TD
     BTN -->|Cycle Mode| FSM
     POT -->|Parameter Set| FSM
     FSM -->|Color Status| NEO
-    FSM -->|Blue Mode: 10Hz-20kHz| T1
-    FSM -->|Yellow Mode: 0-100%| T4
-    FSM -->|Red/Green Mode: Pulse| PE
+    FSM -->|Blue: 10Hz-1kHz Pot / 20kHz CLI| T1
+    FSM -->|Yellow: 0-100% @ 10kHz| T3
+    FSM -->|Red/Green: 1-100us / 4-40ms| PE
 
     T1 -->|F: Pins 9 & 10| DRV --> EXC
     T1 -->|2F: Pin 2| DEMOD
-    T4 --> RC --> FBC
+    T3 --> RC --> FBC
     PE --> MOS --> NI
 ```
 
@@ -159,12 +159,12 @@ stateDiagram-v2
     YELLOW: YELLOW\nFlux: Feedback PWM
     PURPLE: PURPLE\nStandby / Safe Bench
 
-    [*] --> RED
-    RED --> GREEN: Button Press
-    GREEN --> BLUE: Button Press
+    [*] --> BLUE
     BLUE --> YELLOW: Button Press
     YELLOW --> PURPLE: Button Press
     PURPLE --> RED: Button Press
+    RED --> GREEN: Button Press
+    GREEN --> BLUE: Button Press
 ```
 
 ---
@@ -180,7 +180,7 @@ stateDiagram-v2
   Midpoint ($\text{ADC} \approx 512$) corresponds to **$10.0\text{ }\mu\text{s}$**, giving two equal logarithmic decades ($1 - 10\text{ }\mu\text{s}$ and $10 - 100\text{ }\mu\text{s}$) for fine microsecond tuning in the acoustic transit range.
 * **Safety Duty Clamp:** Hardware automatically enforces:
   $$\tau_{actual} \le \min\left(\tau_{set},\, 0.50 \cdot T_{period}\right)$$
-  Preventing continuous DC short-circuit conditions (at the $100\text{ }\mu\text{s}$ max pulse width and $1000\text{ Hz}$ max frequency, duty cycle is at most $10\%$).
+  Preventing continuous DC short-circuit conditions (at the $100\text{ }\mu\text{s}$ max pulse width and $250\text{ Hz}$ / $4.0\text{ ms}$ fastest period, duty cycle is at most $2.5\%$).
 
 #### State 2: GREEN — Magnetostrictive Repetition Period / Frequency
 * **NeoPixel:** Solid Green (`#00FF00`)
@@ -222,7 +222,7 @@ stateDiagram-v2
 To prevent abrasive parameter jumping when rotating between modes with a single potentiometer:
 1. Upon entering a new mode, the potentiometer's entry position is captured: $\text{ADC}_{entry}$.
 2. The active parameter remains locked at its saved memory setting.
-3. The software requires a deliberate physical movement threshold ($\Delta \ge 50\text{ ADC counts}$, $\approx 5\%$ rotation, with a $10$-count noise deadband) before taking control of the active parameter.
+3. The software requires a deliberate physical movement threshold ($\Delta \ge 50\text{ ADC counts}$, $\approx 5\%$ rotation, with a $3$-count noise deadband and non-blocking 4-sample hardware ADC polling every $20\text{ ms}$) before taking control of the active parameter.
 4. Once unlocked, parameter tracking is smooth and real-time.
 
 ---
@@ -248,7 +248,7 @@ To prevent abrasive parameter jumping when rotating between modes with a single 
    * **Timebase:** Set to $20\text{ }\mu\text{s/div} - 50\text{ }\mu\text{s/div}$.
 2. **Measurement Procedure:**
    * Enter **RED Mode**: Set pulse width to approximately $15\text{ }\mu\text{s} - 30\text{ }\mu\text{s}$.
-   * Enter **GREEN Mode**: Set repetition rate to $20\text{ Hz} - 50\text{ Hz}$.
+   * Enter **GREEN Mode**: Set repetition rate to $25\text{ Hz} - 50\text{ Hz}$ ($40\text{ ms} - 20\text{ ms}$ period).
    * Observe the acoustic propagation delay $\Delta t$ on Channel 2 relative to Channel 1.
    * Calculate velocity of sound in nickel:
      $$v_{acoustic} = \frac{\text{Distance between launch and pickup (m)}}{\Delta t\text{ (s)}} \approx 4800\text{ m/s (longitudinal)}$$
@@ -348,10 +348,10 @@ MagNiche> status
 
 ------------------------------------------------------------
 [MODE: BLUE] FluxGate - Adjusting EXCITATION FREQ (10 Hz - 20 kHz)
-  >> Magnetostriction (MOSFET Gate Pin D5): OFF
+  >> Magnetostriction (MOSFET Gate Pin D5): ACTIVE @ 3.00 us, 100.00 Hz (Active-LOW)
   >> FluxGate Excitation (DRV8833 Pins D9/D10): ACTIVE @ 12.500 kHz
   >> Sense Demod Sync 2F (Pin D2)             : ACTIVE @ 25.000 kHz
-     Feedback DC PWM (Pin D6)              : 0.00 %
+     Feedback DC PWM (Pin D6, 10.0 kHz)    : 0.00 %
 ------------------------------------------------------------
 MagNiche> 
 ```
@@ -369,7 +369,7 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
   * Potentiometer wiper → **Pin A0** (+5 V / GND)
   * SPST momentary pushbutton → **Pin 7** to `GND`
 * **Vertical Scale:** Set all active logic channels to **2 V/div**, DC coupled, $10\times$ probe attenuation. Logic `LOW` should read $\approx 0.0\text{ V}$ and logic `HIGH` should read $\approx 5.0\text{ V}$.
-* **Soft Takeover Reminder:** Whenever entering a mode that uses the potentiometer (**YELLOW**, **RED**, **GREEN**), rotate the knob by at least **~5%** (`50` ADC counts) to trigger soft-pickup before expecting live parameter tracking.
+* **Soft Takeover Reminder:** Whenever entering a mode that uses the potentiometer (**BLUE**, **YELLOW**, **RED**, **GREEN**), rotate the knob by at least **~5%** (`50` ADC counts) to trigger soft-pickup before expecting live parameter tracking.
 
 ---
 
@@ -403,7 +403,7 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
 1. **Enter Mode:** Press the pushbutton once (`BLUE` → `YELLOW`).
 2. **Visual Check:** Confirm NeoPixel LED changes to solid **YELLOW**.
 3. **Probe FluxGate Carrier & Inactive Magnetostriction:**
-   * Confirm **Pins 9 & 10** continue running at $160.0\text{ Hz}$, **Pin 2** at $320.0\text{ Hz}$, and **Pin 4 (`nSLEEP`)** remains **HIGH** ($5.0\text{ V}$).
+   * Confirm **Pins 9 & 10** continue running at the stored `BLUE` excitation frequency ($160.0\text{ Hz}$ boot default), **Pin 2** at $2\times$ that frequency ($320.0\text{ Hz}$ default), and **Pin 4 (`nSLEEP`)** remains **HIGH** ($5.0\text{ V}$).
    * Confirm **Pin 5** stops pulsing and stays clamped solid **HIGH** ($5.0\text{ V}$, holding the external MOSFET gate OFF).
 4. **Probe Feedback PWM on Pin 6:**
    * **Ch 1 → Pin 6 (`PD7`)** | **Timebase:** `20 us/div` | **Trigger:** Ch 1, Rising Edge, `2.5 V`.
@@ -411,7 +411,7 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
      * **Expected:** **Pin 6** remains solid **LOW** ($0.0\text{ V}$, `0%` PWM) throughout the bottom 10% of pot travel.
    * **Pot 10%–100% Sweep Check:** Continue turning the pot CW from ~10% to 100%.
      * **Expected:** Clean **$10.00\text{ kHz}$** ($100.0\text{ }\mu\text{s}$ period) square wave whose high-time sweeps smoothly from **$\sim 1.5\text{ }\mu\text{s}$** up to **$\sim 98.5\text{ }\mu\text{s}$**, then locks solid **HIGH** ($5.0\text{ V}$, `100%`) at full CW.
-   * **Independence Check:** Confirm **Pins 9 & 10** remain fixed at $160.0\text{ Hz}$ throughout the entire Pin 6 duty sweep.
+   * **Independence Check:** Confirm **Pins 9 & 10** remain fixed at their stored `BLUE` frequency throughout the entire Pin 6 duty sweep.
 
 ---
 
@@ -461,7 +461,8 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
      * **Midpoint (~50%):** Period reads **$\approx 12.6\text{ ms}$** ($79.1\text{ Hz}$, verifying single-decade log taper).
      * **Full CW (100%):** Period shortens to **$4.0\text{ ms}$** ($250.0\text{ Hz}$).
      * **Duty-Cycle Verification:** Even at the maximum $100.0\text{ }\mu\text{s}$ pulse width and fastest $4.0\text{ ms}$ ($250.0\text{ Hz}$) period, duty cycle stays at $\le 2.5\%$ (well within the $50\%$ safety clamp).
-5. **Wrap-Around Check:** Press the pushbutton once more (`GREEN` → `BLUE`) and confirm NeoPixel returns to **BLUE** with Pins 9/10 ($160\text{ Hz}$), Pin 2 ($320\text{ Hz}$), Pin 4 (`HIGH`), and Pin 5 active again.
+     * **Optional Bench Toggle Mode (`#define TOGGLE_MOSFET` in `include/config.h`):** Uncommenting `TOGGLE_MOSFET` converts Pin 5 into a $50\%$ duty-cycle square wave with period $2 \times T_{period}$ ($8.0 - 80.0\text{ ms}$, $20.0\text{ ms}$ at boot default) for easy scope period verification without narrow microsecond spikes.
+5. **Wrap-Around Check:** Press the pushbutton once more (`GREEN` → `BLUE`) and confirm NeoPixel returns to **BLUE** with Pins 9/10 at the stored `BLUE` frequency ($160.0\text{ Hz}$ boot default), Pin 2 at $2F$, Pin 4 (`HIGH`), and Pin 5 active again.
 
 ---
 
@@ -469,8 +470,8 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
 
 | Mode | LED | Pin 9 / 10 (`IN1`/`IN2`) | Pin 2 (`2F`) | Pin 4 (`nSLEEP`) | Pin 6 (`FB PWM`) | Pin 5 (`Gate`, Active-LOW) | Pot Action |
 |---|---|---|---|---|---|---|---|
-| **BLUE** | Blue | $10\text{ Hz} - 1\text{ kHz}$ push-pull (boot $160\text{ Hz}$) | $2F$ sync ($20\text{ Hz} - 2\text{ kHz}$) | `HIGH` | Stored (`0%` boot) | $3\,\mu\text{s}$ @ $100\text{ Hz}$ (boot) | Log taper $10\text{ Hz} - 1\text{ kHz}$ |
-| **YELLOW** | Yellow | $160\text{ Hz}$ push-pull | $320\text{ Hz}$ sync | `HIGH` | $10\text{ kHz}$, `0–100%` | Idle `HIGH` (OFF) | `0–10%` → `0%`; `10–100%` → `0–100%` |
+| **BLUE** | Blue | $10\text{ Hz} - 1\text{ kHz}$ push-pull (boot $160\text{ Hz}$) | $2F$ sync ($20\text{ Hz} - 2\text{ kHz}$) | `HIGH` | Stored (`0%` boot) | Stored pulse (boot $3\,\mu\text{s}$ @ $10\text{ ms}$) | Log taper $10\text{ Hz} - 1\text{ kHz}$ |
+| **YELLOW** | Yellow | Stored `BLUE` freq | Stored $2F$ sync | `HIGH` | $10\text{ kHz}$, `0–100%` | Idle `HIGH` (OFF) | `0–10%` → `0%`; `10–100%` → `0–100%` |
 | **PURPLE** | Purple | `LOW` | `LOW` | `LOW` | `LOW` | Idle `HIGH` (OFF) | None |
 | **RED** | Red | `LOW` | `LOW` | `LOW` | `LOW` | Active-LOW pulse | Width `1–100 µs` (log taper) |
 | **GREEN** | Green | `LOW` | `LOW` | `LOW` | `LOW` | Active-LOW pulse | Period `4–40 ms` / `25–250 Hz` (log taper) |
