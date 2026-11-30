@@ -77,6 +77,7 @@ enum OperatingMode {
 // UI & CONTROL TUNING
 // ----------------------------------------------------------------------------
 #define BUTTON_DEBOUNCE_MS    40       // Milliseconds for debounce lockout
+#define BUTTON_RESET_HOLD_MS  1000     // Hold button >= 1.0 s -> 10x fast red blink & MCU reset
 #define NEOPIXEL_BRIGHTNESS   45       // Comfortable lab bench LED brightness (0-255)
 #define POT_DEADBAND          3        // ADC counts to ignore wiper noise while keeping smooth sweeps
 #define POT_PICKUP_THRESHOLD  50       // ADC counts (~5% rotation) of deliberate movement before pot takeover

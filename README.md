@@ -29,7 +29,7 @@ The 32U4 acts purely as a signal generator; an oscilloscope is used to observe, 
 
 ## Mode Selection & NeoPixel Color Rotation
 
-Pressing the SPST momentary button cycles through the five modes:
+Pressing and releasing the SPST momentary button (short press) cycles through the five modes. **Holding the button down for $\ge 1.0\text{ s}$** blinks the NeoPixel **RED 10 times quickly** and resets the microcontroller, restoring all parameters to their power-up defaults:
 
 ```
 [RED] -> [GREEN] -> [BLUE] -> [YELLOW] -> [PURPLE] -> [RED] ...

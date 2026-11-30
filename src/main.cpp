@@ -16,6 +16,7 @@
  */
 
 #include <Arduino.h>
+#include <avr/wdt.h>
 #include "config.h"
 #include "magnetostriction.h"
 #include "fluxgate.h"
@@ -23,6 +24,10 @@
 #include "serial_cli.h"
 
 void setup() {
+    // 0. Clear Watchdog Reset flag and disable WDT immediately upon boot
+    MCUSR &= ~_BV(WDRF);
+    wdt_disable();
+
     // 1. Initialize hardware outputs immediately upon power-up / reset
     initMagnetostriction();
     initFluxGate();

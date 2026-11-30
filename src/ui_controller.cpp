@@ -3,12 +3,15 @@
 #include "magnetostriction.h"
 #include "fluxgate.h"
 #include <Adafruit_NeoPixel.h>
+#include <avr/wdt.h>
 
 static Adafruit_NeoPixel s_pixel(1, PIN_NEOPIXEL, NEO_GRB + NEO_KHZ800);
 
-static OperatingMode s_current_mode = MODE_MAG_PULSEWIDTH;
-static bool          s_last_btn_state = HIGH;
-static uint32_t      s_last_btn_time  = 0;
+static OperatingMode s_current_mode       = MODE_MAG_PULSEWIDTH;
+static bool          s_last_btn_state     = HIGH;
+static uint32_t      s_last_btn_time      = 0;
+static uint32_t      s_btn_press_start_ms = 0;
+static bool          s_btn_is_held        = false;
 
 static int           s_pot_entry_adc      = 0;
 static bool          s_pot_pickup_active  = false;
@@ -232,19 +235,55 @@ static float mapPotToFeedbackPWM(int raw_adc) {
     return ((float)(raw_adc - FLUX_FB_POT_ZERO_ADC) / (float)(1023 - FLUX_FB_POT_ZERO_ADC)) * 100.0f;
 }
 
+static void triggerFactoryReset() {
+    // 1. Immediately de-energize all outputs safely
+    stopMagnetostriction();
+    stopFluxGate();
+
+    if (Serial.dtr() && Serial.availableForWrite() >= 32) {
+        Serial.println(F("\n[RESET] 1s button hold detected - resetting to defaults..."));
+    }
+
+    // 2. Blink NeoPixel RED 10 times quickly (50 ms ON / 50 ms OFF)
+    for (uint8_t i = 0; i < 10; i++) {
+        s_pixel.setPixelColor(0, s_pixel.Color(255, 0, 0));
+        s_pixel.show();
+        delay(50);
+        s_pixel.setPixelColor(0, 0);
+        s_pixel.show();
+        delay(50);
+    }
+
+    // 3. Hardware Watchdog reset (restores all default parameters cleanly)
+    cli();
+    wdt_enable(WDTO_15MS);
+    while (1) {}
+}
+
 void updateUI() {
     uint32_t now = millis();
 
-    // --- 1. Pushbutton Debounce & Mode Cycling ---
+    // --- 1. Pushbutton Debounce, Short-Press Mode Cycling, & 1-Second Long-Press Reset ---
     bool btn_state = digitalRead(PIN_BUTTON);
     if (btn_state != s_last_btn_state) {
-        if ((now - s_last_btn_time) >= BUTTON_DEBOUNCE_MS) {
+        if ((uint32_t)(now - s_last_btn_time) >= BUTTON_DEBOUNCE_MS) {
             s_last_btn_time = now;
             s_last_btn_state = btn_state;
-            if (btn_state == LOW) { // Button pressed (active-low)
+            if (btn_state == LOW) { // Button pressed down (active-low)
+                s_btn_press_start_ms = now;
+                s_btn_is_held = true;
+            } else if (s_btn_is_held) { // Short-press release -> advance mode
+                s_btn_is_held = false;
                 OperatingMode next_mode = (OperatingMode)((s_current_mode + 1) % MODE_COUNT);
                 setMode(next_mode);
             }
+        }
+    }
+
+    if (s_btn_is_held && s_last_btn_state == LOW) {
+        if ((uint32_t)(now - s_btn_press_start_ms) >= BUTTON_RESET_HOLD_MS) {
+            s_btn_is_held = false;
+            triggerFactoryReset(); // Does not return
         }
     }
 

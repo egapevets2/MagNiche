@@ -144,7 +144,7 @@ Connect an inverting gate driver (e.g., TC4428, TC4427, MCP1402, or discrete inv
 
 ## 3. Operating Modes & UI State Machine
 
-Pressing the momentary pushbutton advances through the **5-state cyclical ring**:
+Pressing and releasing the momentary pushbutton (short press, $< 1\text{ s}$) advances through the **5-state cyclical ring**. Holding the pushbutton down continuously for **$\ge 1.0\text{ s}$** safely disables all outputs, blinks the NeoPixel **RED 10 times quickly**, and executes a hardware Watchdog reset to restore all parameters to their standard power-up defaults.
 
 ```
 [RED]  ──>  [GREEN]  ──>  [BLUE]  ──>  [YELLOW]  ──>  [PURPLE]  ──>  [RED]
@@ -462,7 +462,8 @@ This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton t
      * **Full CW (100%):** Period shortens to **$4.0\text{ ms}$** ($250.0\text{ Hz}$).
      * **Duty-Cycle Verification:** Even at the maximum $100.0\text{ }\mu\text{s}$ pulse width and fastest $4.0\text{ ms}$ ($250.0\text{ Hz}$) period, duty cycle stays at $\le 2.5\%$ (well within the $50\%$ safety clamp).
      * **Optional Bench Toggle Mode (`#define TOGGLE_MOSFET` in `include/config.h`):** Uncommenting `TOGGLE_MOSFET` converts Pin 5 into a $50\%$ duty-cycle square wave with period $2 \times T_{period}$ ($8.0 - 80.0\text{ ms}$, $20.0\text{ ms}$ at boot default) for easy scope period verification without narrow microsecond spikes.
-5. **Wrap-Around Check:** Press the pushbutton once more (`GREEN` → `BLUE`) and confirm NeoPixel returns to **BLUE** with Pins 9/10 at the stored `BLUE` frequency ($160.0\text{ Hz}$ boot default), Pin 2 at $2F$, Pin 4 (`HIGH`), and Pin 5 active again.
+5. **Wrap-Around Check:** Press and release the pushbutton once more (`GREEN` → `BLUE`) and confirm NeoPixel returns to **BLUE** with Pins 9/10 at the stored `BLUE` frequency ($160.0\text{ Hz}$ boot default), Pin 2 at $2F$, Pin 4 (`HIGH`), and Pin 5 active again.
+6. **1-Second Factory Reset Check:** From any mode (with modified parameters), **press and hold** the pushbutton for **$\ge 1.0\text{ s}$**. Confirm all outputs immediately de-energize, the NeoPixel blinks **RED 10 times rapidly**, and the micro reboots back into **`BLUE`** with all parameters restored to their standard defaults ($160.0\text{ Hz}$ / $320.0\text{ Hz}$, `0%` feedback PWM, $3.0\text{ }\mu\text{s}$ @ $10.0\text{ ms}$ on Pin 5).
 
 ---
 
