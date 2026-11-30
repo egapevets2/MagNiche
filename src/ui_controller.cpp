@@ -13,15 +13,53 @@ static uint32_t      s_last_btn_time  = 0;
 static int           s_pot_entry_adc      = 0;
 static bool          s_pot_pickup_active  = false;
 static int           s_last_processed_adc = -1;
+static uint32_t      s_last_pot_read_ms   = 0;
 
+// Non-blocking ADC state machine (prevents ~448 us blocking analogRead bursts from jittering 1 kHz pulses)
+static bool          s_adc_busy           = false;
+static uint8_t       s_adc_sample_idx     = 0;
+static uint16_t      s_adc_accum          = 0;
 
 static int readPotAveraged() {
     uint32_t sum = 0;
-    const uint8_t SAMPLES = 16;
+    const uint8_t SAMPLES = 4;
     for (uint8_t i = 0; i < SAMPLES; i++) {
         sum += analogRead(PIN_POT);
     }
     return (int)(sum / SAMPLES);
+}
+
+// Returns true and writes averaged 0..1023 result to *out_adc when a 4-sample batch finishes
+static bool pollPotNonBlocking(uint32_t now_ms, int* out_adc) {
+    if (!s_adc_busy) {
+        if ((uint32_t)(now_ms - s_last_pot_read_ms) < 20) {
+            return false;
+        }
+        s_adc_sample_idx = 0;
+        s_adc_accum      = 0;
+        s_adc_busy       = true;
+        ADCSRA |= _BV(ADSC); // Start first conversion (ADMUX already configured for PIN_POT)
+        return false;
+    }
+
+    // Conversion still in progress in hardware? Return immediately (<1 us)
+    if (ADCSRA & _BV(ADSC)) {
+        return false;
+    }
+
+    s_adc_accum += ADC;
+    s_adc_sample_idx++;
+
+    if (s_adc_sample_idx < 4) {
+        ADCSRA |= _BV(ADSC); // Start next sample
+        return false;
+    }
+
+    // All 4 samples complete
+    s_adc_busy = false;
+    s_last_pot_read_ms = now_ms;
+    *out_adc = (int)(s_adc_accum >> 2);
+    return true;
 }
 
 static void applyLedColor(OperatingMode mode) {
@@ -52,6 +90,10 @@ static void applyLedColor(OperatingMode mode) {
 }
 
 void printSystemStatus() {
+    // Guard against ATmega32U4 USB CDC TX stall (use Serial.dtr(), NOT (bool)Serial which calls delay(10)!)
+    if (!Serial.dtr() || Serial.availableForWrite() < 32) {
+        return;
+    }
     Serial.println(F("\n------------------------------------------------------------"));
     switch (s_current_mode) {
         case MODE_MAG_PULSEWIDTH:
@@ -64,7 +106,7 @@ void printSystemStatus() {
             Serial.println(F("[MODE: BLUE] FluxGate - Adjusting EXCITATION FREQ (10 Hz - 20 kHz)"));
             break;
         case MODE_FLUX_FEEDBACK:
-            Serial.println(F("[MODE: YELLOW] FluxGate - Adjusting BIPOLAR FEEDBACK PWM (-100%..0..+100%)"));
+            Serial.println(F("[MODE: YELLOW] FluxGate - Adjusting FEEDBACK PWM (0-100%, 10 kHz)"));
             break;
         case MODE_STANDBY:
             Serial.println(F("[MODE: PURPLE] STANDBY / SAFE IDLE - All Outputs Disabled"));
@@ -83,7 +125,7 @@ void printSystemStatus() {
         Serial.print(F("     Frequency   : ")); Serial.print(fq, 2); Serial.println(F(" Hz"));
         Serial.print(F("     Period      : ")); Serial.print(period_us, 1); Serial.println(F(" us"));
         Serial.print(F("     Duty Cycle  : ")); Serial.print(duty_pct, 3); Serial.println(F(" %"));
-        Serial.println(F("  >> FluxGate (DRV8833 ChA D9/D10, ChB D6/D3): OFF"));
+        Serial.println(F("  >> FluxGate (DRV8833 D9/D10, Feedback D6): OFF"));
     } else if (s_current_mode == MODE_FLUX_EXCITATION || s_current_mode == MODE_FLUX_FEEDBACK) {
         float f_exc = getFluxExcitationFreq();
         float duty  = getFluxFeedbackPWM();
@@ -113,16 +155,8 @@ void printSystemStatus() {
             Serial.print(f_2x, 1);
             Serial.println(F(" Hz"));
         }
-        Serial.print(F("     Feedback Bipolar (DRV8833 D6/D3)      : "));
-        if (fabs(duty) < 0.05f) {
-            Serial.println(F("0.00 % (D6=LOW, D3=LOW -> OUT3/OUT4 FLOAT)"));
-        } else if (duty > 0.0f) {
-            Serial.print(F("+")); Serial.print(duty, 2);
-            Serial.println(F(" % CW (D6=HIGH, D3=PWM -> OUT3=PWM, OUT4=GND)"));
-        } else {
-            Serial.print(duty, 2);
-            Serial.println(F(" % CCW (D6=PWM, D3=HIGH -> OUT3=GND, OUT4=PWM)"));
-        }
+        Serial.print(F("     Feedback DC PWM (Pin D6, 10.0 kHz)    : "));
+        Serial.print(duty, 2); Serial.println(F(" %"));
     } else {
         Serial.println(F("  >> ALL GENERATOR OUTPUTS: OFF"));
     }
@@ -130,6 +164,7 @@ void printSystemStatus() {
 }
 
 void resetPotPickup() {
+    s_adc_busy = false;
     s_pot_entry_adc = readPotAveraged();
     s_pot_pickup_active = false;
     s_last_processed_adc = s_pot_entry_adc;
@@ -160,7 +195,10 @@ void setMode(OperatingMode new_mode) {
     // Initialize pot pickup so changing modes doesn't jerk the active parameter
     resetPotPickup();
 
-    printSystemStatus();
+    // Only emit serial telemetry if a host terminal is actively connected and draining TX
+    if (Serial.dtr() && Serial.availableForWrite() >= 32) {
+        printSystemStatus();
+    }
 }
 
 OperatingMode getCurrentMode() {
@@ -185,19 +223,13 @@ void initUI() {
     startMagnetostriction();
 }
 
-static float mapPotToBipolarFeedback(int raw_adc) {
-    const int low_thresh  = FLUX_FB_CENTER_ADC - FLUX_FB_CENTER_DEADBAND;
-    const int high_thresh = FLUX_FB_CENTER_ADC + FLUX_FB_CENTER_DEADBAND;
-
-    if (raw_adc >= low_thresh && raw_adc <= high_thresh) {
-        return 0.0f; // Center deadband: both DRV8833 outputs floating
+static float mapPotToFeedbackPWM(int raw_adc) {
+    // 0%..10% of full scale (ADC 0..102) -> 0% PWM
+    // 10%..100% of full scale (ADC 103..1023) -> 0%..100% PWM
+    if (raw_adc <= FLUX_FB_POT_ZERO_ADC) {
+        return 0.0f;
     }
-    if (raw_adc > high_thresh) {
-        // CW from center: 0% to +100%
-        return ((float)(raw_adc - high_thresh) / (float)(1023 - high_thresh)) * 100.0f;
-    }
-    // CCW from center: 0% to -100%
-    return -((float)(low_thresh - raw_adc) / (float)low_thresh) * 100.0f;
+    return ((float)(raw_adc - FLUX_FB_POT_ZERO_ADC) / (float)(1023 - FLUX_FB_POT_ZERO_ADC)) * 100.0f;
 }
 
 void updateUI() {
@@ -216,8 +248,11 @@ void updateUI() {
         }
     }
 
-    // --- 2. Potentiometer Reading & Soft Pickup ---
-    int raw_adc = readPotAveraged();
+    // --- 2. Non-Blocking Potentiometer Reading & Soft Pickup (<2 us/loop, zero pulse jitter) ---
+    int raw_adc = 0;
+    if (!pollPotNonBlocking(now, &raw_adc)) {
+        return;
+    }
 
     if (!s_pot_pickup_active) {
         // Require deliberate pot turn before taking over new mode's parameter
@@ -228,7 +263,8 @@ void updateUI() {
     }
 
     if (s_pot_pickup_active) {
-        if (abs(raw_adc - s_last_processed_adc) >= POT_DEADBAND) {
+        bool at_endpoint = ((raw_adc == 0 || raw_adc == 1023) && raw_adc != s_last_processed_adc);
+        if (at_endpoint || abs(raw_adc - s_last_processed_adc) >= POT_DEADBAND) {
             s_last_processed_adc = raw_adc;
             float norm = (float)raw_adc / 1023.0f; // 0.0 to 1.0
 
@@ -236,28 +272,32 @@ void updateUI() {
 
             switch (s_current_mode) {
                 case MODE_MAG_PULSEWIDTH: {
-                    // Power curve for fine microsecond resolution at low end, wide 2000us span
-                    float pw = MAG_PW_MIN_US + (MAG_PW_MAX_US - MAG_PW_MIN_US) * (norm * norm);
+                    // Logarithmic taper from 1 us to 100 us: pw = pw_min * (pw_max / pw_min)^norm
+                    // Midpoint (norm = 0.5) -> 10 us; full CCW -> 1 us; full CW -> 100 us
+                    float pw = MAG_PW_MIN_US * powf(MAG_PW_MAX_US / MAG_PW_MIN_US, norm);
                     setMagPulseWidth(pw);
                     param_changed = true;
                     break;
                 }
                 case MODE_MAG_FREQUENCY: {
-                    // Power curve for fine resolution at low single-pulse repetition rates
-                    float fq = MAG_FREQ_MIN_HZ + (MAG_FREQ_MAX_HZ - MAG_FREQ_MIN_HZ) * (norm * norm);
+                    // Logarithmic taper from 25 Hz (40 ms) to 250 Hz (4 ms): fq = 25 * 10^norm
+                    // 0% -> 25 Hz (40 ms), 50% -> 79.1 Hz (12.6 ms), 100% -> 250 Hz (4 ms)
+                    float fq = MAG_FREQ_MIN_HZ * powf(MAG_FREQ_MAX_HZ / MAG_FREQ_MIN_HZ, norm);
                     setMagFrequency(fq);
                     param_changed = true;
                     break;
                 }
                 case MODE_FLUX_EXCITATION: {
-                    // Locked to CLI/defaults in BLUE mode so floating A0 cannot overwrite flux_f or flux_fb.
-                    // Switch to YELLOW (MODE_FLUX_FEEDBACK) when using the potentiometer to adjust nulling bias.
+                    // Logarithmic taper from 10 Hz to 1 kHz: f = f_min * (f_max / f_min)^norm
+                    // Midpoint (norm = 0.5) -> 100 Hz; full CCW -> 10 Hz; full CW -> 1000 Hz
+                    float f_exc = FLUX_POT_FREQ_MIN_HZ * powf(FLUX_POT_FREQ_MAX_HZ / FLUX_POT_FREQ_MIN_HZ, norm);
+                    setFluxExcitationFreq(f_exc);
+                    param_changed = true;
                     break;
                 }
                 case MODE_FLUX_FEEDBACK: {
-                    // Bipolar DRV8833 Channel B nulling coil control:
-                    // Center = floating, CW = 0..+100% (OUT4=GND, OUT3=PWM), CCW = 0..-100% (OUT3=GND, OUT4=PWM)
-                    float duty = mapPotToBipolarFeedback(raw_adc);
+                    // Unipolar 10 kHz PWM on Pin 6: pot 0..10% -> 0% PWM, pot 10..100% -> 0..100% PWM
+                    float duty = mapPotToFeedbackPWM(raw_adc);
                     setFluxFeedbackPWM(duty);
                     param_changed = true;
                     break;

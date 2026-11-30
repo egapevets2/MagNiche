@@ -70,8 +70,7 @@ flowchart TD
 | **Pin 10** | `PB6` (OC1B) | **DRV8833 IN2** | Phase B Push-Pull (0–5V) | Symmetrical AC Excitation ($F$, 180°) |
 | **Pin 2** | `PD1` | **Demod Sync 2F** | 5V Square Wave ($2F$) | Synchronous 2X reference clock for sense demodulator |
 | **Pin 4** | `PD4` | **DRV8833 nSLEEP** | Active-HIGH Logic Output | Driver Enable / Sleep control |
-| **Pin 6** | `PD7` | **DRV8833 IN3** | 10.0 kHz Timer3 PWM / Logic (0–5V) | Bipolar feedback nulling bridge (Channel B) |
-| **Pin 3** | `PD0` | **DRV8833 IN4** | 10.0 kHz Timer3 PWM / Logic (0–5V) | Bipolar feedback nulling bridge (Channel B) |
+| **Pin 6** | `PD7` | **Fluxgate Feedback** | 10.0 kHz Timer3 PWM (0–100%) | Unipolar DC nulling PWM (0–10% pot = 0%) |
 | **Pin 5** | `PC6` | **Inverting Gate Driver** | Active-LOW, Pull-up enabled (Idle HIGH) | Precision active-LOW pulse to inverting driver |
 | **VCC** | VCC | **Logic Rail** | 5.0V DC Regulated | Logic and NeoPixel power |
 | **GND** | GND | **System Ground** | 0V Reference | Common Star Ground |
@@ -108,7 +107,7 @@ Connect an inverting gate driver (e.g., TC4428, TC4427, MCP1402, or discrete inv
                                === GND
 ```
 * **Quiescent / Idle State:** Pin 5 is held **HIGH** (+5V), causing the inverting driver to hold the MOSFET gate **LOW (0V / OFF)**.
-* **Active Pulse:** Pin 5 drops **LOW** (0V) for the programmed duration $\tau$ ($1 - 2000\text{ }\mu\text{s}$), causing the inverting driver to pull the MOSFET gate **HIGH (VCC / ON)** to pulse the nickel wire.
+* **Active Pulse:** Pin 5 drops **LOW** (0V) for the programmed duration $\tau$ ($1 - 100\text{ }\mu\text{s}$), causing the inverting driver to pull the MOSFET gate **HIGH (VCC / ON)** to pulse the nickel wire.
 * **Boot Safety:** Microcontroller initializes internal pull-up *before* asserting output mode to prevent any transient LOW glitch at boot.
 
 #### B. DRV8833 Fluxgate Excitation & 2F Demodulator Connection
@@ -126,21 +125,20 @@ Connect an inverting gate driver (e.g., TC4428, TC4427, MCP1402, or discrete inv
   DRV8833 OUT2 ---------------------/
 ```
 
-#### C. Billingsley Bipolar Feedback DC Bias Filter (DRV8833 Channel B)
-The second H-bridge of the DRV8833 (`IN3` = Pin 6, `IN4` = Pin 3) drives a bipolar DC voltage across an RC filter and nulling coil:
+#### C. Billingsley Feedback DC Bias Filter (10.0 kHz Timer3 PWM)
 ```
-  Pro Micro Pin 6 (Timer3 10 kHz) ---> DRV8833 IN3
-  Pro Micro Pin 3 (Timer3 10 kHz) ---> DRV8833 IN4
-
-  DRV8833 OUT3 -----[ R ]-----+-----> Nulling Coil (+)
-                              |
-                           [ C_big ]  (Bipolar DC Filter Capacitor)
-                              |
-  DRV8833 OUT4 -----[ R ]-----+-----> Nulling Coil (-)
+  Pro Micro Pin 6 (Timer3 10.0 kHz PWM, 0-100%)
+        |
+      [ R ]
+        |
+        +------------+-----------------> To Feedback Nulling Coil
+        |            |
+     [ C ]           |
+        |          Scope Ch 2 (DC Level Monitor)
+       === GND
 ```
-* **Pot at Center (ADC 487–537):** `IN3 = 0, IN4 = 0` -> **`OUT3` and `OUT4` both FLOATING (Hi-Z)**.
-* **Pot CW from Center (0% to +100%):** `IN3 = HIGH, IN4 = invPWM(100% - D)` -> **`OUT4` solidly grounded**, `OUT3` PWM'd from `0%` to `100%` `VM` (slow-decay drive/brake).
-* **Pot CCW from Center (0% to -100%):** `IN4 = HIGH, IN3 = invPWM(100% - D)` -> **`OUT3` solidly grounded**, `OUT4` PWM'd from `0%` to `100%` `VM` (slow-decay drive/brake).
+* **Pot 0%–10% full scale (ADC 0–102):** `0.0%` PWM (Pin 6 solid `LOW`).
+* **Pot 10%–100% full scale (ADC 103–1023):** Linear `0.0%` to `100.0%` PWM at **10.00 kHz** (1600 ticks/period on independent Timer3).
 
 ---
 
@@ -176,35 +174,37 @@ stateDiagram-v2
 #### State 1: RED — Magnetostrictive Pulse Width
 * **NeoPixel:** Solid Red (`#FF0000`)
 * **Hardware State:** Magnetostriction MOSFET active; DRV8833 sleeping (`nSLEEP=0`); Feedback PWM 0V.
-* **Potentiometer Function:** Varies gate pulse duration $\tau$ from **$1.0\text{ }\mu\text{s}$ to $2000.0\text{ }\mu\text{s}$**.
-* **Mapping Curve:** Squared power taper:
-  $$\tau = \tau_{min} + (\tau_{max} - \tau_{min}) \cdot \left(\frac{\text{ADC}}{1023}\right)^2$$
-  Provides microsecond precision in the $1\text{ }\mu\text{s} - 50\text{ }\mu\text{s}$ acoustic transit range while still accessing long heating/saturation pulses up to $2\text{ ms}$.
+* **Potentiometer Function:** Varies gate pulse duration $\tau$ from **$1.0\text{ }\mu\text{s}$ to $100.0\text{ }\mu\text{s}$**.
+* **Mapping Curve:** Logarithmic taper:
+  $$\tau = 1.0 \cdot \left(\frac{100.0}{1.0}\right)^{\frac{\text{ADC}}{1023}} = 10^{2 \cdot \frac{\text{ADC}}{1023}}\text{ }\mu\text{s}$$
+  Midpoint ($\text{ADC} \approx 512$) corresponds to **$10.0\text{ }\mu\text{s}$**, giving two equal logarithmic decades ($1 - 10\text{ }\mu\text{s}$ and $10 - 100\text{ }\mu\text{s}$) for fine microsecond tuning in the acoustic transit range.
 * **Safety Duty Clamp:** Hardware automatically enforces:
   $$\tau_{actual} \le \min\left(\tau_{set},\, 0.50 \cdot T_{period}\right)$$
-  Preventing continuous DC short-circuit conditions.
+  Preventing continuous DC short-circuit conditions (at the $100\text{ }\mu\text{s}$ max pulse width and $1000\text{ Hz}$ max frequency, duty cycle is at most $10\%$).
 
-#### State 2: GREEN — Magnetostrictive Repetition Frequency
+#### State 2: GREEN — Magnetostrictive Repetition Period / Frequency
 * **NeoPixel:** Solid Green (`#00FF00`)
 * **Hardware State:** Magnetostriction MOSFET active with currently stored pulse width; DRV8833 sleeping.
-* **Potentiometer Function:** Varies repetition frequency $f_{rep}$ from **$1.0\text{ Hz}$ to $1000.0\text{ Hz}$**.
-* **Mapping Curve:** Squared power taper:
-  $$f_{rep} = f_{min} + (f_{max} - f_{min}) \cdot \left(\frac{\text{ADC}}{1023}\right)^2$$
-  Enables fine tuning across low pulse repetition rates ($1 - 20\text{ Hz}$) so acoustic echoes dissipate before the subsequent pulse launches.
+* **Potentiometer Function:** Varies repetition period from **$40.0\text{ ms}$ ($25.0\text{ Hz}$) to $4.0\text{ ms}$ ($250.0\text{ Hz}$)**.
+* **Mapping Curve:** Single-decade logarithmic taper:
+  $$f_{rep} = 25.0 \cdot \left(\frac{250.0}{25.0}\right)^{\frac{\text{ADC}}{1023}} = 25.0 \cdot 10^{\frac{\text{ADC}}{1023}}\text{ Hz} \qquad \left(T_{period} = \frac{40.0}{10^{\frac{\text{ADC}}{1023}}}\text{ ms}\right)$$
+  Full CCW ($0\%$) = **$40.0\text{ ms}$** ($25.0\text{ Hz}$), midpoint ($50\%$) = **$12.6\text{ ms}$** ($79.1\text{ Hz}$), full CW ($100\%$) = **$4.0\text{ ms}$** ($250.0\text{ Hz}$).
 
 #### State 3: BLUE — Fluxgate DRV8833 Excitation Frequency *(Active Boot Default)*
 * **NeoPixel:** Solid Blue (`#0000FF`)
 * **Hardware State:** DRV8833 awake (`nSLEEP=1`); Timer1 CTC 4-step ISR state machine active on Pins 9, 10 ($F$) and Pin 2 ($2F$); Feedback PWM active at stored duty cycle. **Bench Hardware Debugging:** In addition, Pin 5 simultaneously outputs active-LOW $3.0\text{ }\mu\text{s}$ pulses at $100.0\text{ Hz}$ rate directly upon boot/reset.
-* **Frequency Range:** **$10.0\text{ Hz}$ to $20.0\text{ kHz}$** (defaults to **$160.0\text{ Hz}$** excitation / **$320.0\text{ Hz}$** 2F sync on boot/reset for bench hardware debugging).
-* **Control:** Currently locked to the startup / CLI frequency (`flux_f <val>`) so floating or resting potentiometer noise on `A0` cannot shift the test frequency during hardware debugging.
+* **Potentiometer Function:** Adjusts excitation frequency $f_{exc}$ from **$10.0\text{ Hz}$ to $1.0\text{ kHz}$** using a **logarithmic taper** (boots at **$160.0\text{ Hz}$** / **$320.0\text{ Hz}$** 2F sync and holds via soft-takeover until the knob is turned by $\sim 5\%$):
+  $$f_{exc} = 10 \cdot \left(\frac{1000}{10}\right)^{\frac{\text{ADC}}{1023}} = 10 \cdot 10^{2 \cdot \frac{\text{ADC}}{1023}}$$
+  Midpoint ($\text{ADC} \approx 512$) corresponds to **$100.0\text{ Hz}$**, giving two equal logarithmic decades ($10 - 100\text{ Hz}$ and $100 - 1000\text{ Hz}$) for fine tuning near core saturation.
+* **Serial CLI Override:** `flux_f <val>` supports the full Timer1 range of **$10.0\text{ Hz}$ to $20.0\text{ kHz}$**.
 * **Waveform Quality:** Symmetric 50% push-pull square wave at $F$ across Pins 9 & 10 with break-before-make switching order, phase-locked to a 50% duty square wave at $2F$ on Pin 2.
 
-#### State 4: YELLOW — Fluxgate Bipolar Feedback DC PWM
+#### State 4: YELLOW — Fluxgate Feedback DC PWM
 * **NeoPixel:** Solid Yellow (`#FFB400`)
-* **Hardware State:** DRV8833 Channel A continuous excitation at stored frequency; DRV8833 Channel B (Pins 6 & 3) active in bipolar nulling mode; Pin 5 clamped HIGH (MOSFET OFF).
-* **Potentiometer Function:** Bipolar center-off control (`-100.0%` full CCW to `0.0%` center floating deadband to `+100.0%` full CW). Also active in BLUE mode while excitation frequency is locked to CLI/default for bench debugging.
-* **Resolution:** ~1550 discrete levels per polarity at **10.00 kHz** carrier frequency (independent 16-bit Timer3, completely decoupled from Timer1 toroid excitation and Timer0 `millis()`).
-* **Purpose:** Drives bipolar opposing magnetic flux through the Billingsley feedback winding to null the secondary 2nd-harmonic signal to zero.
+* **Hardware State:** DRV8833 Channel A continuous excitation at stored frequency; Pin 6 active with unipolar **10.00 kHz Timer3 PWM**; Pin 5 clamped HIGH (MOSFET OFF).
+* **Potentiometer Function:** Adjusts Pin 6 duty cycle from **0.0% to 100.0%** (pot from **0% to 10% full scale** outputs **0% PWM**, then **10% to 100% full scale** scales linearly from **0% to 100% PWM**).
+* **Resolution:** ~1550 discrete levels at **10.00 kHz** carrier frequency (independent 16-bit Timer3, completely decoupled from Timer1 toroid excitation and Timer0 `millis()`).
+* **Purpose:** Drives opposing DC magnetic flux through the Billingsley feedback winding to null the secondary 2nd-harmonic signal to zero.
 
 #### State 5: PURPLE — Safe Standby / Bench Rest
 * **NeoPixel:** Solid Purple (`#B400FF`)
@@ -293,8 +293,8 @@ To prevent abrasive parameter jumping when rotating between modes with a single 
 |---|---|---|---|
 | **Timer0** (8-bit) | Fast PWM | Internal | Preserved for Arduino `millis()` and `micros()` timekeeping |
 | **Timer1** (16-bit) | CTC (Mode 4, `WGM12`) | **Pins 9, 10 & 2** | 4-step ISR state machine at $4F$ driving `IN1`/`IN2` ($F$) and `2F Sync` ($2F$) in phase lock |
-| **Timer3** (16-bit) | Unmodified | Available | Spares reserved |
-| **Timer4** (10-bit HS) | High-Speed Fast PWM | **Pin 6** | Prescaler 1:1 ($\sim 62.5\text{ kHz}$) carrier for ripple-free DC feedback |
+| **Timer3** (16-bit) | CTC (Mode 4, `WGM32`) | **Pin 6** (`PD7`) | Independent 10.00 kHz unipolar PWM (`OCR3A=1599`, 1600 ticks/period) for DC nulling feedback |
+| **Timer4** (10-bit HS) | Unmodified | Available | Spares reserved |
 
 ### 5.2 Timer1 State-Machine Mathematics ($10\text{ Hz} - 20\text{ kHz}$)
 Timer1 runs in CTC Mode 4 (`TOP = OCR1A`) with automatic prescaler selection ($N = 8$ for $f_{exc} < 65\text{ Hz}$, $N = 1$ for $f_{exc} \ge 65\text{ Hz}$) and `TIMER1_COMPA_vect` firing at **$4 \times F$**:
@@ -326,8 +326,8 @@ The ATmega32U4 provides a non-blocking interactive serial command line interface
 | `flux_f` | `<frequency>` | `flux_f 160`<br>`flux_f 12.5k` | Sets DRV8833 excitation frequency (**10 Hz to 20000 Hz**; 2F pin tracks at $2\times$). Omitting argument prints current frequency. |
 | `flux_fb` | `<duty_pct>` | `flux_fb 35.5` | Sets feedback DC PWM duty cycle (0.0% to 100.0%). |
 | `mag` | *none* | `mag` | Sets up and activates Magnetostrictive mode (MOSFET Gate active, LED: RED). |
-| `mag_pw` | `<microseconds>` | `mag_pw 45.0` | Sets pulse width in $\mu\text{s}$ (1.0 to 2000.0 $\mu\text{s}$). |
-| `mag_f` | `<frequency>` | `mag_f 50` | Sets pulse repetition frequency (1.0 to 1000.0 Hz). |
+| `mag_pw` | `<microseconds>` | `mag_pw 45.0` | Sets pulse width in $\mu\text{s}$ (1.0 to 100.0 $\mu\text{s}$). |
+| `mag_f` | `<frequency>` | `mag_f 100` | Sets pulse repetition frequency (25.0 to 250.0 Hz, i.e., 40.0 to 4.0 ms period). |
 | `standby` / `stop` | *none* | `standby` | Forces all generator outputs LOW and sleeps DRV8833 (LED: PURPLE). |
 | `status` | *none* | `status` | Displays full system parameters and hardware state. |
 | `help` / `?` | *none* | `help` | Prints the serial CLI command reference. |
@@ -355,5 +355,125 @@ MagNiche> status
 ------------------------------------------------------------
 MagNiche> 
 ```
+
+---
+
+## 7. Bench Oscilloscope Verification Test Plan
+
+This test plan verifies every Pro Micro output pin, NeoPixel state, pushbutton transition, and potentiometer response across all five operating modes in their boot sequence: **`BLUE` → `YELLOW` → `PURPLE` → `RED` → `GREEN`**.
+
+### 7.1 Prerequisites & Common Oscilloscope Setup
+* **Power & Ground:** Connect Pro Micro via USB (5 V logic rail). Clip all oscilloscope probe ground leads to a single **Pro Micro `GND`** pin.
+* **UI Elements Connected:**
+  * NeoPixel `DIN` → **Pin 8** (+5 V / GND)
+  * Potentiometer wiper → **Pin A0** (+5 V / GND)
+  * SPST momentary pushbutton → **Pin 7** to `GND`
+* **Vertical Scale:** Set all active logic channels to **2 V/div**, DC coupled, $10\times$ probe attenuation. Logic `LOW` should read $\approx 0.0\text{ V}$ and logic `HIGH` should read $\approx 5.0\text{ V}$.
+* **Soft Takeover Reminder:** Whenever entering a mode that uses the potentiometer (**YELLOW**, **RED**, **GREEN**), rotate the knob by at least **~5%** (`50` ADC counts) to trigger soft-pickup before expecting live parameter tracking.
+
+---
+
+### 7.2 Mode 1: `BLUE` — FluxGate Excitation *(Power-Up Default)*
+
+1. **Enter Mode:** Power on or reset the Pro Micro (boots directly into `BLUE`).
+2. **Visual Check:** Confirm NeoPixel LED is solid **BLUE**.
+3. **Probe FluxGate Excitation & 2F Sync:**
+   * **Ch 1 → Pin 9 (`IN1`)**, **Ch 2 → Pin 10 (`IN2`)**, **Ch 3 → Pin 2 (`2F Sync`)**, **Ch 4 → Pin 4 (`nSLEEP`)** (or probe sequentially with a 2-channel scope).
+   * **Timebase:** `2 ms/div` | **Trigger:** Ch 1, Rising Edge, `2.5 V`.
+   * **Expected Waveforms:**
+     * **Pin 9 (`IN1`):** $160.0\text{ Hz}$ ($6.25\text{ ms}$ period), $50\%$ duty cycle, $0 - 5\text{ V}$ square wave.
+     * **Pin 10 (`IN2`):** $160.0\text{ Hz}$, $50\%$ duty cycle, exact $180^\circ$ complement of Pin 9 (never both `HIGH` simultaneously).
+     * **Pin 2 (`2F Sync`):** $320.0\text{ Hz}$ ($3.125\text{ ms}$ period), $50\%$ duty cycle, rising edges phase-locked to both the rising and falling edges of Pin 9.
+     * **Pin 4 (`nSLEEP`):** Solid **HIGH** ($\approx 5.0\text{ V}$).
+4. **Probe Feedback & Boot-Default Magnetostriction:**
+   * **Pin 6 (`Feedback PWM`):** Solid **LOW** ($0\text{ V}$) at boot default (`0%`).
+   * **Pin 5 (`Inverting Gate Driver`):** Change timebase to `2 us/div` (and `5 ms/div` to check period); trigger **Falling Edge** at `2.5 V`.
+     * **Expected:** Idle **HIGH** ($5.0\text{ V}$), pulsing **LOW** ($0\text{ V}$) for **$\approx 3.0\text{ }\mu\text{s}$** every **$10.0\text{ ms}$** ($100.0\text{ Hz}$).
+5. **Potentiometer Log-Taper Frequency Sweep Check ($10\text{ Hz} - 1\text{ kHz}$):**
+   * Turn the potentiometer by $>5\%$ to trigger soft pickup, then sweep from full CCW to full CW (adjust timebase from `25 ms/div` down to `500 us/div`):
+     * **Full CCW:** **Pins 9 & 10** drop to **$10.0\text{ Hz}$** ($100\text{ ms}$ period); **Pin 2 (`2F`)** tracks at **$20.0\text{ Hz}$**.
+     * **Midpoint (~50%):** **Pins 9 & 10** read **$\approx 100\text{ Hz}$** ($10\text{ ms}$ period); **Pin 2** tracks at **$\approx 200\text{ Hz}$** (verifying logarithmic taper).
+     * **Full CW:** **Pins 9 & 10** rise to **$1.00\text{ kHz}$** ($1.0\text{ ms}$ period); **Pin 2** tracks at **$2.00\text{ kHz}$**.
+   * Confirm **Pin 6** remains unchanged ($0\text{ V}$) throughout the sweep.
+
+---
+
+### 7.3 Mode 2: `YELLOW` — FluxGate Feedback DC PWM
+
+1. **Enter Mode:** Press the pushbutton once (`BLUE` → `YELLOW`).
+2. **Visual Check:** Confirm NeoPixel LED changes to solid **YELLOW**.
+3. **Probe FluxGate Carrier & Inactive Magnetostriction:**
+   * Confirm **Pins 9 & 10** continue running at $160.0\text{ Hz}$, **Pin 2** at $320.0\text{ Hz}$, and **Pin 4 (`nSLEEP`)** remains **HIGH** ($5.0\text{ V}$).
+   * Confirm **Pin 5** stops pulsing and stays clamped solid **HIGH** ($5.0\text{ V}$, holding the external MOSFET gate OFF).
+4. **Probe Feedback PWM on Pin 6:**
+   * **Ch 1 → Pin 6 (`PD7`)** | **Timebase:** `20 us/div` | **Trigger:** Ch 1, Rising Edge, `2.5 V`.
+   * **Pot 0%–10% Deadzone Check:** Turn the pot fully CCW (0%) and slowly up toward ~10% rotation (after triggering soft pickup).
+     * **Expected:** **Pin 6** remains solid **LOW** ($0.0\text{ V}$, `0%` PWM) throughout the bottom 10% of pot travel.
+   * **Pot 10%–100% Sweep Check:** Continue turning the pot CW from ~10% to 100%.
+     * **Expected:** Clean **$10.00\text{ kHz}$** ($100.0\text{ }\mu\text{s}$ period) square wave whose high-time sweeps smoothly from **$\sim 1.5\text{ }\mu\text{s}$** up to **$\sim 98.5\text{ }\mu\text{s}$**, then locks solid **HIGH** ($5.0\text{ V}$, `100%`) at full CW.
+   * **Independence Check:** Confirm **Pins 9 & 10** remain fixed at $160.0\text{ Hz}$ throughout the entire Pin 6 duty sweep.
+
+---
+
+### 7.4 Mode 3: `PURPLE` — Safe Standby / Bench Rest
+
+1. **Enter Mode:** Press the pushbutton once (`YELLOW` → `PURPLE`).
+2. **Visual Check:** Confirm NeoPixel LED changes to solid **PURPLE**.
+3. **Probe All Output Pins (DC / `10 ms/div`, Auto Trigger):**
+   * **Pin 9 (`IN1`):** Solid **LOW** ($0.0\text{ V}$) — no toggling.
+   * **Pin 10 (`IN2`):** Solid **LOW** ($0.0\text{ V}$) — no toggling.
+   * **Pin 2 (`2F Sync`):** Solid **LOW** ($0.0\text{ V}$).
+   * **Pin 4 (`nSLEEP`):** Solid **LOW** ($0.0\text{ V}$, DRV8833 in sleep).
+   * **Pin 6 (`Feedback PWM`):** Solid **LOW** ($0.0\text{ V}$).
+   * **Pin 5 (`Inverting Gate Driver`):** Solid **HIGH** ($5.0\text{ V}$) — idle HIGH so inverting driver holds MOSFET gate at $0\text{ V}$.
+4. **Potentiometer Check:** Rotate the pot across full travel; confirm all outputs remain completely static.
+
+---
+
+### 7.5 Mode 4: `RED` — Magnetostrictive Pulse Width
+
+1. **Enter Mode:** Press the pushbutton once (`PURPLE` → `RED`).
+2. **Visual Check:** Confirm NeoPixel LED changes to solid **RED**.
+3. **Verify FluxGate Outputs Stay Off:**
+   * Confirm **Pins 9, 10, 2, 4, and 6** all remain solid **LOW** ($0.0\text{ V}$).
+4. **Probe Active-LOW Pulse Width on Pin 5:**
+   * **Ch 1 → Pin 5 (`PC6`)** | **Trigger:** Ch 1, **Falling Edge**, `2.5 V`, Normal Mode.
+   * *(If probing after the inverting gate driver at the MOSFET gate, trigger on **Rising Edge** instead.)*
+   * **Initial Boot Value Check (before moving pot):** At `2 us/div`, verify a **$3.0\text{ }\mu\text{s}$** low-going pulse repeating every $10.0\text{ ms}$ ($100.0\text{ Hz}$).
+   * **Pot Sweep Check (Log Taper, $1.0 - 100.0\text{ }\mu\text{s}$):** Turn pot $>5\%$ to trigger soft pickup, then sweep from full CCW to full CW (adjust timebase from `1 us/div` to `20 us/div` as width grows):
+     * **Full CCW:** Pulse width narrows to **$\approx 1.0\text{ }\mu\text{s}$**.
+     * **Mid-travel (~50%):** Pulse width reads **$\approx 10.0\text{ }\mu\text{s}$** (verifying logarithmic taper across two decades: $1 - 10\text{ }\mu\text{s}$ and $10 - 100\text{ }\mu\text{s}$).
+     * **Full CW:** Pulse width widens up to **$100.0\text{ }\mu\text{s}$**.
+     * **Period Stability:** Confirm repetition frequency stays constant while sweeping pulse width.
+
+---
+
+### 7.6 Mode 5: `GREEN` — Magnetostrictive Repetition Frequency
+
+1. **Enter Mode:** Press the pushbutton once (`RED` → `GREEN`).
+2. **Visual Check:** Confirm NeoPixel LED changes to solid **GREEN**.
+3. **Verify FluxGate Outputs Stay Off:**
+   * Confirm **Pins 9, 10, 2, 4, and 6** remain solid **LOW** ($0.0\text{ V}$).
+4. **Probe Repetition Frequency on Pin 5:**
+   * **Ch 1 → Pin 5 (`PC6`)** | **Trigger:** Ch 1, **Falling Edge**, `2.5 V`.
+   * **Pot Sweep Check (Log Taper, $4.0 - 40.0\text{ ms}$ / $25.0 - 250.0\text{ Hz}$):** Turn pot $>5\%$ to trigger soft pickup, then sweep from full CCW to full CW (set scope to **Normal Trigger**, timebase `10 ms/div` down to `1 ms/div`):
+     * **Full CCW (0%):** Period lengthens to **$40.0\text{ ms}$** ($25.0\text{ Hz}$).
+     * **Midpoint (~50%):** Period reads **$\approx 12.6\text{ ms}$** ($79.1\text{ Hz}$, verifying single-decade log taper).
+     * **Full CW (100%):** Period shortens to **$4.0\text{ ms}$** ($250.0\text{ Hz}$).
+     * **Duty-Cycle Verification:** Even at the maximum $100.0\text{ }\mu\text{s}$ pulse width and fastest $4.0\text{ ms}$ ($250.0\text{ Hz}$) period, duty cycle stays at $\le 2.5\%$ (well within the $50\%$ safety clamp).
+5. **Wrap-Around Check:** Press the pushbutton once more (`GREEN` → `BLUE`) and confirm NeoPixel returns to **BLUE** with Pins 9/10 ($160\text{ Hz}$), Pin 2 ($320\text{ Hz}$), Pin 4 (`HIGH`), and Pin 5 active again.
+
+---
+
+### 7.7 Quick Pass/Fail Summary Table
+
+| Mode | LED | Pin 9 / 10 (`IN1`/`IN2`) | Pin 2 (`2F`) | Pin 4 (`nSLEEP`) | Pin 6 (`FB PWM`) | Pin 5 (`Gate`, Active-LOW) | Pot Action |
+|---|---|---|---|---|---|---|---|
+| **BLUE** | Blue | $10\text{ Hz} - 1\text{ kHz}$ push-pull (boot $160\text{ Hz}$) | $2F$ sync ($20\text{ Hz} - 2\text{ kHz}$) | `HIGH` | Stored (`0%` boot) | $3\,\mu\text{s}$ @ $100\text{ Hz}$ (boot) | Log taper $10\text{ Hz} - 1\text{ kHz}$ |
+| **YELLOW** | Yellow | $160\text{ Hz}$ push-pull | $320\text{ Hz}$ sync | `HIGH` | $10\text{ kHz}$, `0–100%` | Idle `HIGH` (OFF) | `0–10%` → `0%`; `10–100%` → `0–100%` |
+| **PURPLE** | Purple | `LOW` | `LOW` | `LOW` | `LOW` | Idle `HIGH` (OFF) | None |
+| **RED** | Red | `LOW` | `LOW` | `LOW` | `LOW` | Active-LOW pulse | Width `1–100 µs` (log taper) |
+| **GREEN** | Green | `LOW` | `LOW` | `LOW` | `LOW` | Active-LOW pulse | Period `4–40 ms` / `25–250 Hz` (log taper) |
+
 
 

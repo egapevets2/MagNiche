@@ -4,8 +4,8 @@
  *
  * Applications:
  *   1. Magnetostrictive Nickel Wire Pulse Excitation (Power MOSFET Gate Driver)
- *      - RED   : Adjust Pulse Width (1 us - 2000 us)
- *      - GREEN : Adjust Repetition Frequency (1 Hz - 1000 Hz)
+ *      - RED   : Adjust Pulse Width (1 us - 100 us, log taper)
+ *      - GREEN : Adjust Repetition Period (4 ms - 40 ms / 25 Hz - 250 Hz, log taper)
  *
  *   2. Billingsley FluxGate Magnetometer Driver
  *      - BLUE   : Drive DRV8833 H-Bridge Excitation Coil (5 kHz - 20 kHz push-pull)

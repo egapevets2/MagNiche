@@ -21,8 +21,7 @@ The 32U4 acts purely as a signal generator; an oscilloscope is used to observe, 
 | **Pin 10** | `PB6` | **DRV8833 IN2** | Timer1 state-machine push-pull excitation Phase B ($F$, 180°) |
 | **Pin 2** | `PD1` | **Demod Sync 2F** | In-sync $2F$ reference clock for sense coil demodulator |
 | **Pin 4** | `PD4` | **DRV8833 nSLEEP** | H-Bridge sleep/enable control (HIGH=run, LOW=sleep) |
-| **Pin 6** | `PD7` | **DRV8833 IN3** | Bipolar feedback nulling PWM (10.0 kHz Timer3, Channel B) |
-| **Pin 3** | `PD0` | **DRV8833 IN4** | Bipolar feedback nulling PWM (10.0 kHz Timer3, Channel B) |
+| **Pin 6** | `PD7` | **Fluxgate Feedback** | Unipolar 10.0 kHz Timer3 PWM (0–100%, filtered to DC nulling current) |
 | **Pin 5** | `PC6` | **Inverting Gate Driver** | Active-LOW pulse with internal pull-up (Idle HIGH, pulses LOW to turn MOSFET ON) |
 | **VCC** / **GND** | 5V / GND | Power Rail | 5V supply and common ground reference |
 
@@ -37,29 +36,27 @@ Pressing the SPST momentary button cycles through the five modes:
 ```
 
 ### 1. Magnetostrictive Mode:
-* **RED**: **Adjust Pulse Width** ($1\text{ }\mu\text{s}$ to $2000\text{ }\mu\text{s}$)
+* **RED**: **Adjust Pulse Width** ($1\text{ }\mu\text{s}$ to $100\text{ }\mu\text{s}$, log taper)
   * Rotate the pot to adjust the MOSFET gate pulse width.
-  * Uses a squared taper curve to give fine sub-microsecond control at the short acoustic range ($1\text{ }\mu\text{s} - 50\text{ }\mu\text{s}$) while allowing wide pulses up to $2\text{ ms}$.
+  * Uses a logarithmic taper (midpoint = $10\text{ }\mu\text{s}$) for fine microsecond control across two decades ($1 - 10\text{ }\mu\text{s}$ and $10 - 100\text{ }\mu\text{s}$).
   * The MOSFET pulses continuously at the set frequency.
-* **GREEN**: **Adjust Repetition Frequency** ($1.0\text{ Hz}$ to $1000.0\text{ Hz}$)
-  * Rotate the pot to adjust the pulse repetition rate.
-  * Low frequencies ($1 - 20\text{ Hz}$) allow observing isolated, non-overlapping acoustic echoes along the wire.
-  * Higher frequencies ($100 - 1000\text{ Hz}$) allow exploring acoustic resonance.
+* **GREEN**: **Adjust Repetition Period / Frequency** ($4.0\text{ ms}$ to $40.0\text{ ms}$ / $25.0\text{ Hz}$ to $250.0\text{ Hz}$, log taper)
+  * Rotate the pot to adjust the pulse repetition period across a single logarithmic decade (midpoint = $12.6\text{ ms}$ / $79.1\text{ Hz}$).
 
 > **Safety Interlock**: Pulse width is automatically clamped to $\le 50\%$ duty cycle to protect the nickel wire and MOSFET from thermal runaway.
 
 ---
 
 ### 2. FluxGate Magnetometer Mode *(Current Boot Default @ 160 Hz + Pin 5 @ 3 us / 100 Hz)*:
-* **BLUE**: **Adjust DRV8833 Excitation Frequency** ($10.0\text{ Hz}$ to $20.0\text{ kHz}$)
+* **BLUE**: **Adjust DRV8833 Excitation Frequency** ($10.0\text{ Hz}$ to $1.0\text{ kHz}$ log taper via pot; up to $20.0\text{ kHz}$ via CLI `flux_f`)
   * Symmetrical 50% push-pull square wave at $F$ (Pins 9 and 10) plus a phase-locked $2F$ synchronous demodulator reference clock on **Pin 2**, driven by a 4-step **Timer1** interrupt state machine.
-  * Boots directly into **BLUE** mode at **$160.0\text{ Hz}$** ($320.0\text{ Hz}$ on Pin 2) for bench debugging; adjustable via serial CLI (`flux_f <val>`).
+  * Boots directly into **BLUE** mode at **$160.0\text{ Hz}$** ($320.0\text{ Hz}$ on Pin 2) and holds via soft-takeover until the pot is turned; midpoint = $100\text{ Hz}$.
   * In addition, Pin 5 simultaneously outputs active-LOW $3.0\text{ }\mu\text{s}$ pulses at $100.0\text{ Hz}$ for bench testing both subsystems simultaneously upon boot.
   * Drives excitation coil symmetrically into deep magnetic saturation with zero DC offset.
-* **YELLOW**: **Adjust Bipolar Feedback DC Current PWM** ($-100.0\%$ CCW to $0\%$ Float to $+100.0\%$ CW)
-  * Drives the second half of the DRV8833 (**Pin 6 = IN3**, **Pin 3 = IN4**) at **10.0 kHz** (independent Timer3) into an RC filter to generate a bipolar DC nulling voltage.
-  * Pot centered: both `OUT3` & `OUT4` float (`IN3=0, IN4=0`). CW: `OUT4=GND`, `OUT3=PWM (0..100%)`. CCW: `OUT3=GND`, `OUT4=PWM (0..100%)`.
-  * Also controllable via serial CLI (`flux_fb <val>`, range `-100.0` to `+100.0`).
+* **YELLOW**: **Adjust Feedback DC Current PWM** ($0.0\%$ to $100.0\%$ on **Pin 6** @ **10.0 kHz** Timer3)
+  * Potentiometer `0%–10%` full scale outputs `0%` PWM (solid LOW); `10%–100%` full scale scales linearly from `0%` to `100%` PWM.
+  * Independent 16-bit Timer3 carrier at 10.00 kHz keeps ripple far above the fluxgate excitation/2F band for easy RC filtering.
+  * Also controllable via serial CLI (`flux_fb <val>`, range `0.0` to `100.0`).
 
 ---
 

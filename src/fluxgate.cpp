@@ -12,20 +12,19 @@ static bool  s_fluxgate_active     = false;
 //   Step 3: IN1=LOW,  IN2=HIGH, 2F=LOW
 static volatile uint8_t s_flux_step = 0;
 
-// Timer3 10.00 kHz Bipolar Feedback PWM state (DRV8833 Channel B: IN3=PD7, IN4=PD0)
+// Timer3 10.00 kHz Unipolar Feedback PWM state (Pin 6 = PD7)
 static constexpr uint16_t FLUX_FB_TIMER3_PERIOD  = (uint16_t)(F_CPU / FLUX_FB_PWM_FREQ_HZ); // 1600 @ 10 kHz
 static constexpr uint16_t FLUX_FB_TIMER3_TOP     = FLUX_FB_TIMER3_PERIOD - 1;               // 1599
-static constexpr uint16_t FLUX_FB_MIN_EDGE_TICKS = 24; // 1.5 us min margin for ISR & DRV8833 switching
-static volatile uint8_t s_fb_pwm_mask = 0;             // _BV(PD0) for CW, _BV(PD7) for CCW, 0 when static
+static constexpr uint16_t FLUX_FB_MIN_EDGE_TICKS = 24; // 1.5 us min margin for ISR separation
 
 ISR(TIMER3_COMPA_vect) {
-    // Period start (TCNT3 wraps to 0): PWM input HIGH -> slow-decay brake (both outputs GND)
-    PORTD |= s_fb_pwm_mask;
+    // Period start (TCNT3 wraps to 0): Pin 6 (PD7) HIGH
+    PORTD |= _BV(PD7);
 }
 
 ISR(TIMER3_COMPB_vect) {
-    // Duty match (after inv_ticks): PWM input LOW -> active drive (active output VM, other GND)
-    PORTD &= ~s_fb_pwm_mask;
+    // Duty match (after on_ticks): Pin 6 (PD7) LOW
+    PORTD &= ~_BV(PD7);
 }
 
 static void stopFeedbackTimer3() {
@@ -34,29 +33,25 @@ static void stopFeedbackTimer3() {
     TIMSK3 = 0;
     TCCR3A = 0;
     TCCR3B = 0;
-    s_fb_pwm_mask = 0;
     SREG = oldSREG;
 }
 
-static void startOrUpdateFeedbackTimer3(uint8_t pwm_mask, uint8_t high_mask, uint16_t inv_ticks) {
+static void startOrUpdateFeedbackTimer3(uint16_t on_ticks) {
     uint8_t oldSREG = SREG;
     cli();
-    if (s_fb_pwm_mask == pwm_mask && (TIMSK3 & _BV(OCIE3A))) {
-        // Already running in this polarity: smooth atomic duty update
-        OCR3B = inv_ticks;
+    if (TIMSK3 & _BV(OCIE3A)) {
+        // Already running: smooth atomic duty update
+        OCR3B = on_ticks;
     } else {
-        // Starting from idle/float or switching polarity
         TIMSK3 = 0;
         TCCR3A = 0;
         TCCR3B = 0;
         TCNT3  = 0;
 
-        // Hold static input HIGH, start PWM input HIGH (brake) until COMPB
-        PORTD |= (high_mask | pwm_mask);
+        PORTD |= _BV(PD7); // Start period HIGH until COMPB
 
-        s_fb_pwm_mask = pwm_mask;
         OCR3A  = FLUX_FB_TIMER3_TOP;
-        OCR3B  = inv_ticks;
+        OCR3B  = on_ticks;
         TIFR3  = _BV(OCF3A) | _BV(OCF3B);
         TCCR3B = _BV(WGM32) | _BV(CS30); // CTC Mode 4, prescaler = 1 (16 MHz)
         TIMSK3 = _BV(OCIE3A) | _BV(OCIE3B);
@@ -102,17 +97,15 @@ void initFluxGate() {
     pinMode(PIN_DRV8833_IN2, OUTPUT);
     pinMode(PIN_DRV8833_NSLEEP, OUTPUT);
     pinMode(PIN_FLUX_2F_SYNC, OUTPUT);
-    pinMode(PIN_DRV8833_IN3, OUTPUT);
-    pinMode(PIN_DRV8833_IN4, OUTPUT);
+    pinMode(PIN_FEEDBACK_PWM, OUTPUT);
 
-    // Initial safe state: drivers idle (all outputs floating) and in low-power sleep
+    // Initial safe state: drivers idle and in low-power sleep
     stopFeedbackTimer3();
     digitalWrite(PIN_DRV8833_IN1, LOW);
     digitalWrite(PIN_DRV8833_IN2, LOW);
     digitalWrite(PIN_FLUX_2F_SYNC, LOW);
     digitalWrite(PIN_DRV8833_NSLEEP, LOW);
-    digitalWrite(PIN_DRV8833_IN3, LOW);
-    digitalWrite(PIN_DRV8833_IN4, LOW);
+    digitalWrite(PIN_FEEDBACK_PWM, LOW);
 }
 
 void computeFluxTimer1Params(float freq_hz, uint8_t* cs_bits_out, uint16_t* prescaler_out, uint16_t* top_out) {
@@ -192,10 +185,9 @@ void stopFluxGate() {
     // Put DRV8833 into low-power sleep
     digitalWrite(PIN_DRV8833_NSLEEP, LOW);
 
-    // Disable feedback Channel B H-bridge (both outputs floating: IN3=0, IN4=0)
+    // Disable feedback PWM output (Pin 6 LOW)
     stopFeedbackTimer3();
-    digitalWrite(PIN_DRV8833_IN3, LOW);
-    digitalWrite(PIN_DRV8833_IN4, LOW);
+    digitalWrite(PIN_FEEDBACK_PWM, LOW);
 }
 
 bool isFluxGateActive() {
@@ -221,62 +213,26 @@ void setFluxFeedbackPWM(float duty_pct) {
     if (duty_pct > FLUX_PWM_MAX_DUTY) duty_pct = FLUX_PWM_MAX_DUTY;
     s_feedback_duty_pct = duty_pct;
 
-    // DRV8833 Channel B (IN3 = Pin 6 / PD7, IN4 = Pin 3 / PD0) Truth Table:
-    //   IN3=0, IN4=0 -> OUT3=Float, OUT4=Float  (Center / Idle)
-    //   IN3=1, IN4=0 -> OUT3=VM,    OUT4=GND    (CW Drive)
-    //   IN3=0, IN4=1 -> OUT3=GND,   OUT4=VM     (CCW Drive)
-    //   IN3=1, IN4=1 -> OUT3=GND,   OUT4=GND    (Brake / Slow Decay)
-    //
-    // Driven by independent Timer3 at 10.00 kHz (1600 ticks/period) so ripple is far above
-    // the fluxgate excitation/2F sense band and easily filtered with a small RC capacitor.
-    if (!s_fluxgate_active || fabs(s_feedback_duty_pct) < 0.05f) {
-        // Center / inactive: both DRV8833 Channel B outputs floating
+    // Unipolar 10.00 kHz Timer3 PWM on Pin 6 (PD7), 0% to 100%
+    if (!s_fluxgate_active || s_feedback_duty_pct < 0.05f) {
         stopFeedbackTimer3();
-        digitalWrite(PIN_DRV8833_IN3, LOW);
-        digitalWrite(PIN_DRV8833_IN4, LOW);
+        digitalWrite(PIN_FEEDBACK_PWM, LOW);
         return;
     }
 
-    if (s_feedback_duty_pct > 0.0f) {
-        // CW from center: OUT4 = GND, OUT3 = 10 kHz PWM (0% -> 100% VM)
-        // Drive IN3 (PD7) = HIGH, IN4 (PD0) = inverted PWM
-        uint16_t on_ticks = (uint16_t)round((s_feedback_duty_pct / 100.0f) * (float)FLUX_FB_TIMER3_PERIOD);
-        if (on_ticks == 0) {
-            stopFeedbackTimer3();
-            digitalWrite(PIN_DRV8833_IN3, LOW);
-            digitalWrite(PIN_DRV8833_IN4, LOW);
-        } else if (on_ticks >= (FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS)) {
-            // 100% CW: static OUT3=VM, OUT4=GND
-            stopFeedbackTimer3();
-            digitalWrite(PIN_DRV8833_IN3, HIGH);
-            digitalWrite(PIN_DRV8833_IN4, LOW);
-        } else {
-            uint16_t inv_ticks = FLUX_FB_TIMER3_PERIOD - on_ticks;
-            if (inv_ticks > (FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS)) {
-                inv_ticks = FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS;
-            }
-            startOrUpdateFeedbackTimer3(_BV(PD0), _BV(PD7), inv_ticks);
-        }
+    uint16_t on_ticks = (uint16_t)round((s_feedback_duty_pct / 100.0f) * (float)FLUX_FB_TIMER3_PERIOD);
+    if (on_ticks == 0) {
+        stopFeedbackTimer3();
+        digitalWrite(PIN_FEEDBACK_PWM, LOW);
+    } else if (on_ticks >= (FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS)) {
+        // 100% duty: solid HIGH
+        stopFeedbackTimer3();
+        digitalWrite(PIN_FEEDBACK_PWM, HIGH);
     } else {
-        // CCW from center: OUT3 = GND, OUT4 = 10 kHz PWM (0% -> 100% VM)
-        // Drive IN4 (PD0) = HIGH, IN3 (PD7) = inverted PWM
-        uint16_t on_ticks = (uint16_t)round((-s_feedback_duty_pct / 100.0f) * (float)FLUX_FB_TIMER3_PERIOD);
-        if (on_ticks == 0) {
-            stopFeedbackTimer3();
-            digitalWrite(PIN_DRV8833_IN3, LOW);
-            digitalWrite(PIN_DRV8833_IN4, LOW);
-        } else if (on_ticks >= (FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS)) {
-            // 100% CCW: static OUT3=GND, OUT4=VM
-            stopFeedbackTimer3();
-            digitalWrite(PIN_DRV8833_IN4, HIGH);
-            digitalWrite(PIN_DRV8833_IN3, LOW);
-        } else {
-            uint16_t inv_ticks = FLUX_FB_TIMER3_PERIOD - on_ticks;
-            if (inv_ticks > (FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS)) {
-                inv_ticks = FLUX_FB_TIMER3_PERIOD - FLUX_FB_MIN_EDGE_TICKS;
-            }
-            startOrUpdateFeedbackTimer3(_BV(PD7), _BV(PD0), inv_ticks);
+        if (on_ticks < FLUX_FB_MIN_EDGE_TICKS) {
+            on_ticks = FLUX_FB_MIN_EDGE_TICKS;
         }
+        startOrUpdateFeedbackTimer3(on_ticks);
     }
 }
 

@@ -30,11 +30,11 @@ static void printHelp() {
     Serial.println(F("FluxGate Commands:"));
     Serial.println(F("  flux            - Set up and activate FluxGate driving mode (LED: BLUE)"));
     Serial.println(F("  flux_f <val>    - Set excitation frequency in Hz (10 to 20000, e.g. '10', '160' or '12.5k')"));
-    Serial.println(F("  flux_fb <val>   - Set bipolar feedback PWM (-100.0 CCW .. 0 Float .. +100.0 CW %)"));
+    Serial.println(F("  flux_fb <val>   - Set feedback DC PWM duty cycle (0.0 to 100.0%, 10 kHz on Pin D6)"));
     Serial.println(F("\nMagnetostriction Commands:"));
     Serial.println(F("  mag             - Set up and activate Magnetostriction mode (LED: RED)"));
-    Serial.println(F("  mag_pw <val>    - Set pulse width in us (1.0 to 2000.0)"));
-    Serial.println(F("  mag_f <val>     - Set repetition frequency in Hz (1.0 to 1000.0)"));
+    Serial.println(F("  mag_pw <val>    - Set pulse width in us (1.0 to 100.0)"));
+    Serial.println(F("  mag_f <val>     - Set repetition frequency in Hz (25.0 to 250.0, i.e. 40 to 4 ms)"));
     Serial.println(F("\nGeneral / Bench Commands:"));
     Serial.println(F("  standby         - Disable all generator outputs (LED: PURPLE)"));
     Serial.println(F("  status          - Display full instrument status"));
@@ -133,31 +133,24 @@ static void handleCommand(char* cmd_line) {
         return;
     }
 
-    // 3. 'flux_fb' or 'flux_pwm' -> Set bipolar feedback PWM (-100% CCW .. 0% Float .. +100% CW)
+    // 3. 'flux_fb' or 'flux_pwm' -> Set feedback PWM (0-100%, 10 kHz Timer3 on Pin D6)
     if (strcmp(cmd_line, "flux_fb") == 0 || strcmp(cmd_line, "flux_pwm") == 0) {
         if (!arg || *arg == '\0') {
-            Serial.print(F("FluxGate Bipolar Feedback PWM: "));
+            Serial.print(F("FluxGate Feedback PWM (Pin D6, 10.0 kHz): "));
             Serial.print(getFluxFeedbackPWM(), 2);
-            Serial.println(F(" % (Range: -100.0 CCW to +100.0 CW; 0.0 = Floating)"));
+            Serial.println(F(" % (Range: 0.0 to 100.0%)"));
             return;
         }
         float duty = atof(arg);
         if (duty < FLUX_PWM_MIN_DUTY || duty > FLUX_PWM_MAX_DUTY) {
-            Serial.println(F("[ERROR] Duty cycle out of bounds (-100.0 to +100.0%)"));
+            Serial.println(F("[ERROR] Duty cycle out of bounds (0.0 to 100.0%)"));
             return;
         }
         setFluxFeedbackPWM(duty);
         resetPotPickup();
-        Serial.print(F("[OK] FluxGate bipolar feedback set to: "));
-        if (fabs(duty) < 0.05f) {
-            Serial.println(F("0.00 % (D6=LOW, D3=LOW -> OUT3/OUT4 FLOAT)"));
-        } else if (duty > 0.0f) {
-            Serial.print(F("+")); Serial.print(duty, 2);
-            Serial.println(F(" % CW (D6=HIGH, D3=PWM -> OUT3=PWM, OUT4=GND)"));
-        } else {
-            Serial.print(duty, 2);
-            Serial.println(F(" % CCW (D6=PWM, D3=HIGH -> OUT3=GND, OUT4=PWM)"));
-        }
+        Serial.print(F("[OK] FluxGate feedback PWM (Pin D6, 10.0 kHz) set to: "));
+        Serial.print(duty, 2);
+        Serial.println(F(" %"));
         return;
     }
 
@@ -178,7 +171,7 @@ static void handleCommand(char* cmd_line) {
         }
         float pw = atof(arg);
         if (pw < MAG_PW_MIN_US || pw > MAG_PW_MAX_US) {
-            Serial.println(F("[ERROR] Pulse width out of bounds (1.0 to 2000.0 us)"));
+            Serial.println(F("[ERROR] Pulse width out of bounds (1.0 to 100.0 us)"));
             return;
         }
         setMagPulseWidth(pw);
@@ -199,7 +192,7 @@ static void handleCommand(char* cmd_line) {
         }
         float fq = parseFreqWithUnit(arg);
         if (fq < MAG_FREQ_MIN_HZ || fq > MAG_FREQ_MAX_HZ) {
-            Serial.println(F("[ERROR] Repetition frequency out of bounds (1.0 to 1000.0 Hz)"));
+            Serial.println(F("[ERROR] Repetition frequency out of bounds (25.0 to 250.0 Hz / 4.0 to 40.0 ms)"));
             return;
         }
         setMagFrequency(fq);
@@ -239,6 +232,9 @@ static bool s_was_serial_connected = false;
 static uint32_t s_last_enter_ms = 0;
 
 void printWelcomeBanner() {
+    if (!Serial.dtr() || Serial.availableForWrite() < 32) {
+        return;
+    }
     Serial.println(F("\n============================================================"));
     Serial.println(F("       MagNiche - Dual Magnetic Signal Generator v1.0       "));
     Serial.println(F("       ATmega32U4 Pro Micro 5V / 16MHz (PlatformIO)        "));
@@ -251,7 +247,7 @@ void printWelcomeBanner() {
     Serial.println(F("  - DRV8833 IN2         : Pin 10 (Phase B excitation square wave F, 180 deg)"));
     Serial.println(F("  - DRV8833 nSLEEP      : Pin 4  (H-Bridge sleep enable)"));
     Serial.println(F("  - Sense Demod Sync 2F : Pin 2  (Synchronous 2F clock for demodulator)"));
-    Serial.println(F("  - DRV8833 IN3/IN4     : Pin 6 / Pin 3 (Bipolar feedback nulling PWM, 10.0 kHz)"));
+    Serial.println(F("  - FluxGate Feedback   : Pin 6  (Timer3 10.0 kHz PWM, 0-100%)"));
     Serial.println(F("  - Magneto Gate Driver : Pin 5  (Active-LOW pulse, pull-up, for inverting driver)"));
     Serial.println(F("------------------------------------------------------------"));
     Serial.println(F("STARTUP MODE: FluxGate (BLUE) @ 160 Hz (Sync 2F @ 320 Hz) + Pin 5 Pulse (3 us @ 100 Hz)"));
@@ -262,14 +258,15 @@ void printWelcomeBanner() {
 
 void initSerialCLI() {
     s_rx_index = 0;
-    s_was_serial_connected = (bool)Serial;
+    s_was_serial_connected = Serial.dtr();
 }
 
 void updateSerialCLI() {
-    bool is_connected = (bool)Serial;
+    // Use Serial.dtr() instead of (bool)Serial!
+    // Arduino AVR's Serial_::operator bool() has a hardcoded delay(10) inside CDC.cpp!
+    bool is_connected = Serial.dtr();
     if (is_connected && !s_was_serial_connected) {
         // Serial monitor just connected (or reconnected)
-        delay(20);
         printWelcomeBanner();
     }
     s_was_serial_connected = is_connected;
